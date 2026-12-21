@@ -1,0 +1,59 @@
+# 强化学习抓取任务配置（MuJoCo + PPO）
+# 长度单位为米，角度单位为弧度，名称注明角度的字段除外。
+
+scene:
+  model_path: assets/mycobot_scene.xml   # tools/build_mjcf.py 生成的场景
+  camera: wrist_cam                      # 末端相机（沿用 robot_arm 的 camera_flange 定义）
+  camera_znear_m: 0.10
+  image_width: 640
+  image_height: 480
+
+robot:
+  tcp_site: tcp
+  home_qpos: [0.616, 0.597, -1.517, -0.651, 0.006, 0.615]
+  gripper_open: 0.12           # 张开位（内夹持面约 44 mm）
+  gripper_close: -0.33         # 闭合位（约 26 mm）
+
+motion:
+  ik_max_iter: 200             # 离线（评估/自检）用完整迭代
+  ik_tol_pos: 0.0005
+  ik_tol_rot: 0.01
+
+# 目标 6-DoF 抓取位姿的来源
+target:
+  object: cube_red             # 仅作为场景初始化的默认物体，PPO 每轮重新抽取
+  spawn_region_m:            # 物体中心共用的世界坐标范围，与 VLM 场景一致
+    x: [0.145, 0.220]
+    y: [-0.080, 0.080]
+  spawn_clearance_m: 0.015    # 物体水平包络间的最小净距
+  randomize_yaw: true
+  randomize_yaw_deg: 12        # 方块偏航范围（±度）
+  z_offset_m: 0.009            # 抓取 TCP 相对于物体中心的高度偏移
+
+env:
+  reset_settle_steps: 200      # 复位后稳定步数（训练时不必 600）
+  reset_reachability_tries: 16 # 复位时采样上限，三段端点须有连续初值下的逆解
+  pregrasp_height_m: 0.05
+  lift_height_m: 0.045
+  gripper_close_distance_m: 0.02  # TCP 距抓取位姿小于该值时，观测的夹爪目标开度转为闭合
+
+curriculum_reward:
+  grasp_home_success: 6.0
+  place_home_success: 10.0
+  aligned_closing_scale: 0.60
+  aligned_release_scale: 0.50
+  aligned_hold_cost: 0.12
+  aligned_hold_cost_cap: 0.80
+  unsupported_open_cost: 0.20
+  unsupported_open_cost_cap: 1.20
+  bilateral_grasp_bonus: 0.3
+  stable_lift_bonus: 0.4
+  stable_placement_bonus: 0.5
+  collision_penalty: 9.0
+  failure_penalty: 7.0
+  timeout_penalty: 7.0
+  progress_scale: 0.40
+  step_penalty: 0.002
+  placement_gamma: 0.999
+  placement_step_penalty: 0.010
+  smoothness_penalty: 0.006

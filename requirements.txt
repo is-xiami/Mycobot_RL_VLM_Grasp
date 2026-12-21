@@ -1,0 +1,20 @@
+# myCobot 280 M5 强化学习抓取（MuJoCo + PPO）依赖
+#
+# 环境：Python 3.10
+# 安装：pip install -r requirements.txt
+#
+# 说明：本工作空间不依赖 ROS 2；src/robot_arm 只作为模型来源（mesh/URDF）。
+
+mujoco==3.3.1
+numpy==1.26.4          # 不要升到 2.x，与 opencv 4.11 的组合已验证
+opencv-python>=4.11
+PyYAML>=6.0
+matplotlib>=3.8        # 点云/调试图
+Pillow>=10             # main.py --images 保存过程图
+trimesh>=4.0           # 仅 tools/convert_meshes.py（DAE -> STL）
+
+# 强化学习
+gymnasium>=1.0
+stable-baselines3>=2.3   # PPO 实现（官方参考实现，见 README 的复现说明）
+torch>=2.0               # SB3 后端；CPU 版即可
+tensorboard>=2.14        # 训练曲线

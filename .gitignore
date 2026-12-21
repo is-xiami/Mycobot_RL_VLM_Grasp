@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 训练产物与日志（模型较大，按需自行训练）
+work/
+artifacts/**
+# 只把损失、奖励和验证曲线图纳入版本库，权重与 CSV 仍留在本地
+!artifacts/**/
+!artifacts/**/loss.png
+!artifacts/**/training_rewards.png
+!artifacts/**/validation.png
+tb/
+*.csv
+
+# ROS 2 / colcon 构建产物（若在本工作空间构建）
+build/
+install/
+log/
+COLCON_IGNORE
+
+# MuJoCo 缓存
+.mujoco/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store

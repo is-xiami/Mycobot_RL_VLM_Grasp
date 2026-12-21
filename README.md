@@ -1,213 +1,190 @@
-# myCobot 280 M5 强化学习抓取（MuJoCo + PPO）
+# myCobot 280 M5 强化学习抓取、放置与叠放（MuJoCo）
 
-第三个项目：在已有「多模态抓取感知链路」之上，**用强化学习策略替代 MoveIt/IK 的轨迹执行环节**。
-输入目标 6-DoF 抓取位姿与机械臂实时状态，策略自己输出连续动作，学会接近、姿态调整、
-夹爪闭合与物体抬升。
+在 MuJoCo 里重建 myCobot 280 M5 + 自适应两指夹爪 + RGB-D 相机。先用空载示教学会
+"把手移到任意位姿、把夹爪放到任意开度"，再用 PPO 在随机场景里学会完整回合：
+**抓取 → 抬升 → 持物回位 → 放到蓝区或叠到方块顶面 → 空爪回位**。
+一句中文指令（如"夹取绿色方块到蓝色方块上"）即可驱动训练好的权重在仿真里执行。
+
+![初始场景](src/mycobot_rl_grasp/images/01_scene.png)
+
+## 流程
 
 ```
-目标抓取位姿（复用几何 6-DoF 检测）+ 机械臂状态
-        │
-        ▼
-   PPO 策略（MLP，33 维观测 -> 7 维连续动作）
-        │  Δ位置 / Δ姿态 / 夹爪开合
-        ▼
-   分段 IK 与位置伺服 -> MuJoCo 推进 32 ms（默认配置）
-        │
-        ▼
-   复合奖励：接近 + 姿态对齐 + 闭合 + 抬升 - 碰撞 - 时间
+MuJoCo 场景（桌面 + 红/绿/蓝方块 + 苹果 + 蓝色放置区 + 视角相机）
+   │ 中文指令
+   ▼
+离线文字解析（或 --vlm 在线识别）→ 抓取物 + 落点（蓝区 / 某方块顶面）
+   ▼
+课程环境：56 维观测（位姿误差、物体相对位姿、支撑间隙与余量、阶段位），7 维连续动作
+   │
+   ├── BC         空载六轴位置/姿态 + 夹爪开度（七维动作），Smooth L1 拟合
+   ├── Critic     冻结 BC 与探索方差，用随机抓取回合的折扣回报拟合价值
+   ├── 抓取 PPO   抓取、抬升、持物回位
+   └── 放置 PPO   蓝区放置、方块叠放、松爪、空爪回位
+   ▼
+MuJoCo 窗口播放 / 过程图落盘
 ```
 
-## 复现对象
+训练阶段逐级继承权重，网络结构固定为 `56 → 256 → 256` 的两条残差分支（Actor / Critic），
+每个训练脚本顶部都有可直接修改的参数。奖励、终止条件与课程边界的细节见
+[训练流程、奖励和终止条件](docs/training_curriculum.md)。
 
-| 项 | 内容 |
-| --- | --- |
-| PPO 算法 | **stable-baselines3 官方 PPO**（`sb3.PPO`），损失函数、GAE、裁剪比例均未改动（[stable-baselines3](https://github.com/DLR-RM/stable-baselines3)） |
-| 环境设计 | 参考 **niryo_gym**（MuJoCo + gymnasium 的 6 轴臂抓取环境，思想源自 gymnasium-robotics 的 Fetch 系列：6 轴臂 + 平行夹爪 + 目标位姿，观测含关节状态/末端位姿/目标位姿/夹爪状态，[项目页](https://philipp.altmann.cc/projects/niryo-gym/)） |
-| 与本项目的关系 | niryo_gym 用 Niryo 机械臂与它自己的奖励设计；这里换成 myCobot 280 M5 的 MJCF 场景、复用上一个项目的几何抓取检测生成目标位姿，并按"接近 → 姿态 → 闭合 → 抬升"重新设计奖励与终止条件 |
-| 训练路线 | 先用脚本策略采示教做**行为克隆**（把完整动作先跑通），再尝试 **PPO** 端到端与 BC→PPO 微调；三条路线的实测对比见「结果」 |
+## 快速开始
 
-## 核心工作
+```bash
+conda create -n vlm_grasp python=3.10 -y
+conda activate vlm_grasp
+pip install -r requirements.txt
 
-### 1. 强化学习环境
+# 无图形环境下用离屏渲染，训练和播放都需要
+export MUJOCO_GL=egl
+```
 
-- MuJoCo 里加载上一个项目的 `mycobot_scene.xml`：myCobot 280 M5 + 自适应两指夹爪 + 桌面 + 三个 30 mm 方块 + 一个 Ø36 mm 苹果；
-- 每次 reset 先复位到待机位姿，再在与 VLM 共用的 60 × 50 cm 桌面场景中采样。默认物体中心范围为世界系 X 14.5–22 cm、Y −8–8 cm，偏航 ±12°，物体水平外接圆至少间隔 15 mm。目标须通过预抓取、抓取和抬升逆解。固定种子可复现首个观测。新布局的示教和行为克隆结果见 [本地基线](docs/baseline.md)。
-- 默认一个决策步包含三段阻尼最小二乘 IK，两段各推进 3 个物理步，末段再推进 10 步，共 32 ms 仿真时间。
-- episode 上限 150 个决策步，约 4.8 s 仿真时间。
+四个训练入口按顺序运行（在 `rl_grasp_ws/src/mycobot_rl_grasp` 下）：
 
-### 2. 状态空间与动作空间
-
-观测 33 维：
-
-| 范围 | 内容 |
-| --- | --- |
-| `[0:6]` | 六个臂关节角 |
-| `[6:12]` | 六个臂关节角速度 |
-| `[12:15]` | TCP 世界位置 |
-| `[15:19]` | TCP 姿态四元数 (w,x,y,z) |
-| `[19:22]` | 目标 - TCP 的相对位置 |
-| `[22:25]` | 目标 - TCP 的相对姿态（轴角） |
-| `[25:28]` | 目标 TCP 世界位置 |
-| `[28:32]` | 目标 TCP 姿态四元数 |
-| `[32]` | 夹爪关节角 |
-
-动作 7 维连续量，各维 [-1,1]：
-
-| 范围 | 内容 | 缩放 |
+| 文件 | 训练内容 | 默认输入 |
 | --- | --- | --- |
-| `[0:3]` | 末端位置增量（世界系） | × 2 cm |
-| `[3:6]` | 末端姿态增量（世界系轴角） | × 0.15 rad |
-| `[6]` | 夹爪指令：-1 全开，+1 全闭 | 线性映射到张开/闭合关节角 |
+| [train_bc.py](src/mycobot_rl_grasp/train_bc.py) | 空载六轴移动和姿态调整 | `artifacts/bc/demonstrations`，默认从头训练 |
+| [train_critic.py](src/mycobot_rl_grasp/train_critic.py) | 冻结 BC，拟合随机抓取回合的价值 | `artifacts/bc/checkpoint.zip` |
+| [train_ppo_grasp.py](src/mycobot_rl_grasp/train_ppo_grasp.py) | 抓取、抬升、持物回位 | `artifacts/critic/checkpoint.zip` |
+| [train_ppo_place.py](src/mycobot_rl_grasp/train_ppo_place.py) | 蓝区放置与方块叠放 | `artifacts/ppo_grasp/checkpoint.zip` |
 
-目标 6-DoF 抓取位姿**复用上一个项目的几何抓取检测器**（`GeometricGraspDetector`：5° 角度扫描取最小投影宽度、
-高度以桌面为底面取中点、近圆形用外接圆估开口）。训练时优先用固定第三视角深度图，以物体真值中心为球心裁剪出
-单物体点云替代 VLM 掩码 + SAM，检测逻辑与真实流水线完全一致；接真感知时只需换掉这一步。
+```bash
+python train_bc.py
+python train_critic.py
+python train_ppo_grasp.py
+python train_ppo_place.py --dry-run    # 只核对路径与预算
+```
 
-### 3. 奖励函数
+也可在 IDE 中打开对应的 `train_*.py`，改完文件顶部参数直接点运行。默认写入
+`artifacts/bc`、`artifacts/critic`、`artifacts/ppo_grasp`、`artifacts/ppo_place`，覆盖同阶段的
+同名训练文件；`--out`、`--init` 可改到实验目录。BC 和 Critic 修改 `MAX_EPOCHS`、
+`EARLY_STOP_PATIENCE`；PPO 在 `SETTINGS` 中修改 `episodes`、`eval_every`、`plateau_tolerance`，
+`fixed_budget=True` 表示跑满轮数。同阶段续训把 `init` 指向该阶段的 `checkpoint.zip`（验证最佳）
+或 `last_checkpoint.zip`（最近验证点），加载权重后重新开始训练记录。
 
-| 项 | 定义 | 权重 |
+重新采集示教用 `python -m mycobot_rl_grasp.collect_demonstrations --help`；
+`tools/` 用于构建仿真资产和检查环境。
+
+## 怎么用
+
+```bash
+cd src/mycobot_rl_grasp
+
+# 默认加载统一放置权重，执行入口文件里的默认指令（绿方块叠到蓝方块上）
+python -m mycobot_rl_grasp.main
+python -m mycobot_rl_grasp.main --command "把红色方块放到蓝色区域" --seed 47 --speed 0.5
+
+# 控制开关
+python -m mycobot_rl_grasp.main --no-viewer --command "夹取绿色方块到蓝色方块上"
+python -m mycobot_rl_grasp.main --model ../artifacts/ppo_grasp/checkpoint.zip
+python -m mycobot_rl_grasp.main --rgbd-support --command "夹取绿色方块到蓝方块上"   # 深度估计支撑顶面
+python -m mycobot_rl_grasp.main --vlm --command "把苹果夹取到蓝色区域内"           # 在线 VLM 定位
+
+# 保存每个阶段的过程图
+python -m mycobot_rl_grasp.main --images --images-dir images/zone
+```
+
+终端打印阶段、累计奖励和回合结果（含 `success`、`failure`、`placed`、`final_home`）。
+窗口默认保留在回合结束时的画面，可用鼠标调整视角；无图形环境用 `--no-viewer`。
+
+## 过程图
+
+`--images` 在每个阶段结束时从 `overview_cam` 截一帧，命名与阶段一一对应，落在
+`images/` 或 `--images-dir` 指定的目录：
+
+| 序号 | 文件 | 阶段结束时的画面 |
 | --- | --- | --- |
-| 接近 | `(上个距离 - 当前距离) × w` | 10.0 |
-| 姿态 | `(上个姿态误差 - 当前误差) × w`（弧度） | 1.0 |
-| 闭合 | 夹爪指令 > 0.6 且距目标 < 2 cm，给一次 | +2.0 |
-| 抬升 | 物体 z 增量 × w（连续） | 100.0 |
-| 成功 | 抬升 > 30 mm，终止 episode | +20.0 |
-| 碰撞 | 夹爪/臂与桌面接触（底座、物体除外；末端距目标 3 cm 内的正常贴桌不计） | -0.3 / 次（每步最多 3 次） |
-| 安全 | TCP 低于桌面 + 4 mm | -1.0 |
-| 时间/动作 | 每步固定 + 动作幅度平方 | -0.005 / -0.01 |
+| 01 | `01_scene.png` | 复位后的初始场景（含全部物体与蓝区） |
+| 02 | `02_above_target.png` | 预抓取位姿对齐 |
+| 03 | `03_grasped.png` | 夹爪闭合、双侧接触 |
+| 04 | `04_lifted.png` | 抬起到设定高度 |
+| 05 | `05_carry_home.png` | 持物回到待机位 |
+| 06 | `06_above_support.png` | 移到支撑面上方（蓝区或支撑方块） |
+| 07 | `07_released.png` | 松爪、物块落到支撑面 |
+| 08 | `08_retreated.png` | 夹爪撤离 |
+| 09 | `09_finished.png` | 空爪回位、回合结束 |
+
+叠放（`夹取绿色方块到蓝色方块上`）：
+
+| 预抓取 | 夹持抬升 | 持物回位 |
+| --- | --- | --- |
+| ![预抓取](src/mycobot_rl_grasp/images/02_above_target.png) | ![抬升](src/mycobot_rl_grasp/images/04_lifted.png) | ![回位](src/mycobot_rl_grasp/images/05_carry_home.png) |
+
+| 支撑面上方 | 松爪放置 | 完成回位 |
+| --- | --- | --- |
+| ![支撑面上方](src/mycobot_rl_grasp/images/06_above_support.png) | ![松爪](src/mycobot_rl_grasp/images/07_released.png) | ![完成](src/mycobot_rl_grasp/images/09_finished.png) |
+
+蓝区放置（`把红色方块放到蓝色区域`）：
+
+| 持物回位 | 蓝区上方 | 松爪入区 | 完成回位 |
+| --- | --- | --- | --- |
+| ![回位](src/mycobot_rl_grasp/images/zone/05_carry_home.png) | ![蓝区上方](src/mycobot_rl_grasp/images/zone/06_above_support.png) | ![松爪](src/mycobot_rl_grasp/images/zone/07_released.png) | ![完成](src/mycobot_rl_grasp/images/zone/09_finished.png) |
+
+## 关键实现
+
+- **动作与观测**：动作是六轴关节增量加夹爪开度增量（7 维）。观测 56 维，含关节位置/速度/
+  指令与误差、TCP 位置与姿态误差、TCP 线速度/角速度、夹爪位置与目标开度、抓取/放置模式位、
+  物体相对落点、物体速度、支撑间隙与边界余量。观测里的夹爪目标开度按阶段给出：TCP 距抓取位姿
+  2 cm 内及搬运阶段闭合，放置阶段张开。
+- **课程环境**：一个回合按 接近 → 抓取 → 抬升 → 持物回位 → 支撑面上方 → 放置 → 撤离 →
+  空爪回位 推进，每个阶段有独立时限（90/105/60/100 步），整回合上限 420 步。策略只选择动作，
+  阶段参考位姿由 IK 给出；蓝区与方块顶面共用同一套放置动作分支。
+- **放置判定**：松爪后手指仍贴着物块不算失去支撑；方块落到支撑面、投影余量在容差内、
+  速度足够小并稳定 12 步才记为放置成功。叠放收尾允许手指擦过支撑方块。
+- **抓取判定**：双侧夹持稳定 2 步进入抬升，抬升到 25 mm 并保持 6 步记抬升成功；
+  碰撞、夹错物体、搬运脱手、支撑块被推倒都会立即结束回合。
+- **PPO**：每次优化只用一个新随机场景的完整回合（on-policy、单回合缓冲）。抓取和放置的
+  网络宽度固定 256 + 残差，探索标准差为机械臂 0.03/夹爪 0.10；加载权重后重新设置，
+  保证同一 `--seed` 可复现。
+
+## 结果
+
+| 项目 | 结果 |
+| --- | --- |
+| BC（七维动作） | 验证 Smooth L1 0.000515，测试 0.000395；另抽 24 个空载目标闭环通过 20 个 |
+| Critic | 验证 MSE 7.046，测试 2.748 |
+| 抓取 PPO | 300 轮，独立 20 个新场景 11 次成功（6 次为夹取阶段碰撞） |
+| 放置 PPO | 300 轮，最佳第 260 轮，独立 20 个新场景 85%（叠放 11/12、蓝区 6/8），验证峰值 100% |
+| 语言执行 | 叠放与蓝区指令各跑通一次完整回合（`success`、`placed`、`final_home` 均为真） |
+
+放置课程的训练奖励与验证曲线（蓝线=每回合实际回报，橙线=最近 5 回合滑动均值；
+验证图另画蓝区与叠放两类任务的成功率）：
+
+| 训练奖励 | 独立验证 |
+| --- | --- |
+| ![训练奖励](artifacts/ppo_place/training_rewards.png) | ![验证](artifacts/ppo_place/validation.png) |
+
+BC 与 Critic 的损失曲线见 [BC 损失](artifacts/bc/loss.png)、[Critic 损失](artifacts/critic/loss.png)，
+抓取 PPO 的曲线见 [训练奖励](artifacts/ppo_grasp/training_rewards.png)、
+[验证](artifacts/ppo_grasp/validation.png)。权重与逐回合 CSV 不入库，运行训练脚本后写入 `artifacts/`。
 
 ## 目录结构
 
 ```
 rl_grasp_ws/
 ├── requirements.txt
+├── docs/training_curriculum.md      # 训练边界、奖励与终止条件
+├── artifacts/                       # 训练产物：只提交 loss/training_rewards/validation 曲线图
 └── src/
     ├── mycobot_rl_grasp/            # 本项目主体
-    │   ├── mycobot_rl_grasp/
-    │   │   ├── env/mujoco_env.py    # MuJoCo 封装（模型、步进、相机、物体位姿）
-    │   │   ├── env/grasp_env.py     # Gymnasium 环境：观测/动作/奖励/终止
-    │   │   ├── target.py            # 目标 6-DoF 抓取位姿（复用几何检测）
-    │   │   ├── grasp/geom_grasp.py  # 几何抓取检测器（从 vlm_grasp_ws 复制）
-    │   │   ├── pointcloud.py        # 反投影/去桌面/降采样
-    │   │   ├── control/ik.py        # 阻尼最小二乘 IK（从 vlm_grasp_ws 复制）
-    │   │   ├── train.py             # PPO 训练
-    │   │   └── evaluate.py          # 评估
-    │   ├── configs/rl.yaml          # 场景/环境/奖励/PPO 参数
-    │   ├── assets/                  # MJCF 与 STL（从 vlm_grasp_ws 复制）
-    │   ├── tools/                   # build_mjcf / convert_meshes / smoke_test / scripted_baseline
-    │   └── work/                    # 训练日志、模型（不入库）
-    └── robot_arm/                   # 模型来源：URDF/xacro、DAE 网格、相机参数
+    │   ├── mycobot_rl_grasp/        # 环境 / 策略 / 训练循环 / 语言执行入口
+    │   ├── configs/rl.yaml          # 场景、奖励、时限等全部参数
+    │   ├── assets/                  # 生成的 MJCF 与 STL
+    │   ├── images/                  # README 配图（main --images 生成）
+    │   ├── tests/                   # 回归测试
+    │   └── tools/                   # build_mjcf / convert_meshes / smoke_test
+    └── robot_arm/                   # 模型来源：URDF/xacro、网格、相机参数
 ```
 
-## 安装
-
-```bash
-conda create -n rl_grasp python=3.10 -y
-conda activate rl_grasp
-pip install -r requirements.txt
-```
-
-无显示器/WSL2 环境务必 `export MUJOCO_GL=egl`。
-
-## 用法
-
-空载位姿与夹爪开度的七维 BC 入口是 `src/mycobot_rl_grasp/tools/reach_pose.py`。可达目标和示教在 `data/reach_pose_v1/`，检查点在 `models/reach_pose_v1/`，图表在 `images/reach_pose_v1/`。[到位与开度实验](docs/reach_pose.md)
-
-从空载检查点继续训练夹取与抬升，用 `src/mycobot_rl_grasp/tools/grasp_lift.py`。实验同时保存示教、模型、训练曲线和关键帧。[抓起课程与奖励对照](docs/grasp_lift.md)
-
-完整抓放入口在 `src/mycobot_rl_grasp/tools/pick_place.py`。它使用独立的 20 Hz 六轴关节目标增量接口，按阶段控制夹爪。示教从预抓取一直记录到落区、撤离和回观察位。详见 [完整抓放实验](docs/pick_place.md)。
-
-```bash
-cd src/mycobot_rl_grasp
-export MUJOCO_GL=egl
-
-# 自检：观测/动作空间、目标位姿生成、随机策略 rollout、吞吐
-python tools/smoke_test.py
-
-# 脚本化基线：比例控制完成"预抓取 -> 下降 -> 闭合 -> 抬升"（实测 12/12 成功）
-python tools/scripted_baseline.py --episodes 12
-
-# 采示教数据（脚本策略约 80 步/集，全部成功）
-python tools/collect_demos.py --episodes 60 --out work/demos.npz
-
-# 训练：默认只做行为克隆（BC），保存 work/ppo_grasp.zip + work/vecnormalize.pkl
-python -m mycobot_rl_grasp.train
-
-# 在 BC 基础上做 PPO 微调（当前会退化，见「结果」）
-python -m mycobot_rl_grasp.train --timesteps 20000 --save work/ppo_finetune.zip
-
-# 评估（默认 10 集）
-python -m mycobot_rl_grasp.evaluate --episodes 20 --model work/ppo_grasp.zip
-
-# 训练曲线
-tensorboard --logdir work/tb
-```
-
-`configs/rl.yaml` 里 `train.bc_only: true` 表示默认只做 BC；传 `--timesteps` 才会继续 PPO 微调。
-训练使用 `VecNormalize`（观测/奖励归一化），评估会自动读取配套的 `work/vecnormalize.pkl`，
-两者必须成对使用。
-
-所有参数在 `configs/rl.yaml`：`env.*`（步数、动作缩放）、`reward.*`（奖励权重）、
-`train.*`（PPO 超参与网络宽度）、`target.*`（抓哪个物体、随机化幅度）。
-
-## 结果
-
-本机 CPU（16 核，无 GPU），仿真，评估均为确定性策略、随机物体位置（±8 mm）与偏航（±20°）：
-
-| 策略 | 训练方式 | 成功率 | 平均抬升 | 平均步数 |
-| --- | --- | --- | --- | --- |
-| 脚本化基线（比例控制） | 无学习 | **12/12** | 28.6 mm | 74 |
-| **行为克隆（BC）** | 60 集脚本示教，40 epoch，损失 0.0007 | **20/20** | 26.4 mm | 80 |
-| PPO 从零训练（修复环境后） | 40k 步 | 0/20 | 0 mm | 150 |
-| BC + PPO 微调 | 5k~25k 步，lr 5e-5~1e-4，冻结归一化 | 0/20 | ≈0 mm | 150 |
-
-结论：
-
-- **完整动作已跑通**：BC 策略从待机位出发，依次完成接近、姿态对齐、下降、夹爪闭合、抬升，
-  平均 80 步（1.6 s 仿真时间）把方块抬到 26 mm，20 集全成功；
-- **PPO 端到端训练还没学会**：在 CPU 预算（40k 步）内只学到"接近 + 对齐"，且容易停在
-  "到抓取位但不闭合/不抬升"的局部最优；BC 之后再用 PPO 微调会把这个行为破坏掉；
-- 脚本基线说明环境本身是**可解**的（同样的动作接口、同样的物理，100% 成功）。
-
-## 环境修复记录（这些 bug 不修，任何策略都学不会）
-
-1. **待机姿态与抓取轴差 90°**：几何检测器给出的抓取位姿要求腕部偏航 +90°，而待机位姿的
-   夹爪闭合轴与之垂直。实测腕部旋转约 0.6 rad/s，转 90° 要 ~75 步，episode 预算几乎被吃光。
-   按"待机位姿绕 z 转 90°"重新解 IK 得到新 `home_qpos`（`[0.616, 0.597, -1.517, -0.651, 0.006, 0.615]`），
-   脚本成功率从 3/12 直接升到 12/12。
-2. **目标位姿可能 IK 不可达**：随机偏航后部分抓取位姿超出腕关节限位，这类 episode 无论策略多好
-   都抓不到。reset 时先用 IK 验证可达性，不可达就重新随机（`env.reset_reachability_tries`）。
-3. **单步大增量 IK 会卡死**：一步解"2 cm 位移 + 20° 偏航"时阻尼最小二乘容易落进局部极小，
-   机械臂原地不动。改成一步内 3 次小增量插值 + 逐段 IK（`env.motion_substeps`），
-   与上一个项目的笛卡尔插值执行一致。
-4. **奖励设计缺陷**：撞桌惩罚在抓取位误触发（成功轨迹回报被压到 -40）；`success_bonus` 最初
-   漏加进 reward；`hold_bonus > 0` 会让策略赖在抓取位不走（退化成 0 成功，默认已设 0）。
-
-## 训练记录（按时间顺序）
-
-| 阶段 | 设置 | 结果 |
-| --- | --- | --- |
-| 纯 PPO v1 | 4 万步，无归一化，std≈1 | 0/10，末端距目标 183 mm（几乎没动） |
-| 纯 PPO v2 | 6 万步，修奖励 bug | 0/10，155 mm |
-| 纯 PPO v3 | 10 万步，+VecNormalize，std≈0.37 | 0/20，34.9 mm，训练期 2.2% 成功 |
-| 环境修复后 | 修 home 偏航/可达性/子步 IK | 脚本基线 3/12 → **12/12** |
-| BC | 60 集示教，夹爪通道改二分类损失 | **20/20**，抬升 26.4 mm |
-| BC + PPO | 5k/20k/25k 步 | 0/20，退化 |
-
-## 下一步
-
-- PPO 端到端：把 episode 预算和探索放到 GPU 机器上跑 50 万步以上，并给"闭合后保持"加势函数奖励；
-- 微调时用 KL 约束（`target_kl` + 小 lr）或 DAgger 方式混合示教数据，避免策略漂离示教行为；
-- 把几何检测换成 GraspNet 的倾斜抓取，检验策略在非顶抓位姿上的泛化；
-- 域随机化（摩擦/质量/相机噪声）后再谈 sim-to-real。
+本链路不依赖 ROS 2 / MoveIt / Gazebo；`robot_arm` 只提供运动学与网格，MJCF 由
+`tools/build_mjcf.py` 生成。回归测试位于 [tests](src/mycobot_rl_grasp/tests)，可用
+`python -m unittest discover -s tests` 运行。
 
 ## 已知限制
 
-- **PPO 端到端还没学会完整动作**（40k 步只学到接近）；能用的是 BC 策略，它从脚本示教学来，
-  属于模仿学习而非纯 RL —— 完整动作已跑通，但"PPO 自主探索学会抓取"尚未达成；
-- BC 之后继续用 PPO 微调会退化（0/20）：优势估计噪声把策略推离示教行为，需要 KL 约束或 DAgger；
-- 本机无 NVIDIA GPU，训练与推理都在 CPU 上，吞吐约 100 步/秒（每步含 3 次 IK 插值）；
-- 目标位姿来自几何检测（顶抓），未接入 GraspNet 的倾斜抓取；
-- 训练时用物体真值中心裁剪点云代替 VLM + SAM 分割，接真实感知时会有分割误差；
-- 物体随机化范围收敛为位置 ±8 mm、偏航 ±20°：再大时腕关节到限位、抓取位姿不可达；
-- 未做域随机化（摩擦、质量、相机噪声），sim-to-real 未验证；只做抓取 + 抬升，没有放置流程。
+- 策略只在 MuJoCo 里训练，真机需要重新标定相机、接触刚度和夹持力；
+- 夹取阶段的碰撞会直接结束回合，独立测试里多数失败来自这里，不是放置逻辑；
+- 叠放要求支撑方块顶面可达且未被遮挡，回合内不做避障重规划；
+- 判定只看几何与速度，未接入力/触觉反馈；放置容差为约 7 mm 的边沿余量；
+- 回合与各阶段都有固定时限，超时按失败处理。
