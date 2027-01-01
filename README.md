@@ -22,14 +22,38 @@ MuJoCo 场景（桌面 + 红/绿/蓝方块 + 苹果 + 蓝色放置区 + 视角�
    ├── 抓取 PPO   抓取、抬升、持物回位
    └── 放置 PPO   蓝区放置、方块叠放、松爪、空爪回位
    ▼
+底层控制   原 PD、PD 加重力补偿或五次平滑参考加六轴力矩 PPO
+   ▼
 MuJoCo 窗口播放 / 过程图落盘
 ```
 
-训练阶段逐级继承权重，网络结构固定为 `56 → 256 → 256` 的两条残差分支（Actor / Critic），
+上层抓放训练逐级继承权重，网络结构为 `56 → 256 → 256` 的两条残差分支（Actor / Critic），
 每个训练脚本顶部都有可直接修改的参数。奖励、终止条件与课程边界的细节见
 [训练流程、奖励和终止条件](docs/training_curriculum.md)。
 
+## 完整抓放与底层力矩控制
+
+在工作空间根目录执行 `./grasp_torque.sh demo` 运行双层 PPO。`./evaluate_tasks.sh` 复测持物运动和五类完整任务，`./evaluate_tasks.sh --stage plot` 从已有数据重绘图 11 和图 12。
+
+[持物末端误差](src/mycobot_rl_grasp/images/11_motion_tcp_error.png) · [从出发到回位的任务成功率](src/mycobot_rl_grasp/images/12_grasp_task_success.png) · [样本与判定规则](docs/loaded_tasks.md)
+
+图 12 只展示最终双层 PPO。五类任务均从空爪出发去抓开始统计，放置和叠放还要求空爪回位。图 11 从已夹稳的状态对比三种底层控制器。`./grasp_torque.sh` 保留原四组对照，结果单独写入实验目录。[训练、状态与评测细节](docs/grasp_torque.md)
+
+持物精度训练用 `./evaluate_tasks.sh --stage hold`。运行时自动读取 `hold_ppo.npy`，缺少该权重时只运行原六轴力矩策略。实验代码统一放在 [experiments](src/mycobot_rl_grasp/experiments/)，早期 PPO 加 PD 的对照位于 `experiments/legacy/`。
+
+主程序在有抓放微调权重时默认使用六轴力矩 PPO，缺少该权重时沿用原 PD。运行日志会显示实际选项。可在主程序中用 `--servo pd`、`--servo pd_g` 或 `--servo torque` 指定。原来的抓取和放置训练脚本仍用原位置伺服，底层力矩微调单独执行。
+
+## 空载运动控制对照
+
+在本工作空间根目录运行 `./torque_motion.sh --stage test`，用独立训练的六轴力矩策略复测原 PD、PD 加重力补偿与 PPO。
+[训练和评测说明](docs/torque_motion.md) · [空载末端误差](artifacts/experiments/torque_motion/11_motion_tcp_error.png)
+
+早期实验 `./compare_motion.sh` 使用已有抓取权重，比较原 PD、PD 加重力补偿和 PPO 加原 PD。
+[实验说明与数据解读](docs/motion_control.md)包含第二关节 30° 定角实验、预抓取到位实验及速度上限对照。
+
 ## 快速开始
+
+仓库包含源码、仿真资产、主训练曲线和演示图。权重、轨迹、逐回合记录和历史实验目录保留在本地。首次克隆后请先按下面的顺序训练上层策略，或将已有权重和配套配置恢复到 `artifacts/`。要复现力矩控制结果，在上层训练完成后从工作空间根目录依次运行 `./torque_motion.sh --stage all`、`./grasp_torque.sh --stage all`、`./evaluate_tasks.sh --stage hold` 和 `./evaluate_tasks.sh`。
 
 ```bash
 conda create -n vlm_grasp python=3.10 -y
@@ -77,7 +101,7 @@ python -m mycobot_rl_grasp.main --command "把红色方块放到蓝色区域" --
 
 # 控制开关
 python -m mycobot_rl_grasp.main --no-viewer --command "夹取绿色方块到蓝色方块上"
-python -m mycobot_rl_grasp.main --model ../artifacts/ppo_grasp/checkpoint.zip
+python -m mycobot_rl_grasp.main --model ../../artifacts/ppo_grasp/checkpoint.zip
 python -m mycobot_rl_grasp.main --rgbd-support --command "夹取绿色方块到蓝方块上"   # 深度估计支撑顶面
 python -m mycobot_rl_grasp.main --vlm --command "把苹果夹取到蓝色区域内"           # 在线 VLM 定位
 
@@ -164,14 +188,15 @@ BC 与 Critic 的损失曲线见 [BC 损失](artifacts/bc/loss.png)、[Critic �
 ```
 rl_grasp_ws/
 ├── requirements.txt
-├── docs/training_curriculum.md      # 训练边界、奖励与终止条件
-├── artifacts/                       # 训练产物：只提交 loss/training_rewards/validation 曲线图
+├── docs/                            # 训练、力矩控制和评测说明
+├── artifacts/                       # 只提交主训练曲线和文档引用的实验图
 └── src/
     ├── mycobot_rl_grasp/            # 本项目主体
     │   ├── mycobot_rl_grasp/        # 环境 / 策略 / 训练循环 / 语言执行入口
     │   ├── configs/rl.yaml          # 场景、奖励、时限等全部参数
     │   ├── assets/                  # 生成的 MJCF 与 STL
-    │   ├── images/                  # README 配图（main --images 生成）
+    │   ├── experiments/             # 力矩训练、评测与绘图
+    │   ├── images/                  # 抓放过程图、持物误差和任务成功率
     │   ├── tests/                   # 回归测试
     │   └── tools/                   # build_mjcf / convert_meshes / smoke_test
     └── robot_arm/                   # 模型来源：URDF/xacro、网格、相机参数

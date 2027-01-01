@@ -64,7 +64,8 @@ def play(viewer, env, model, obs, grounding, args):
             viewer.sync()
         if terminal:
             result = {**info, "command": args.command, "seed": args.seed, "grounding": grounding,
-                      "checkpoint": str(args.model.resolve()), "steps": env.elapsed}
+                      "checkpoint": str(args.model.resolve()), "steps": env.elapsed,
+                      "arm_servo": args.servo}
             if images is not None:
                 save_frame(env, images, "09_finished.png")
                 result["images"] = str(images.resolve())
@@ -86,12 +87,16 @@ def play(viewer, env, model, obs, grounding, args):
 def main(argv=None):
     from mycobot_rl_grasp.task_commands import add_vision_args
     from mycobot_rl_grasp import load_config
-    from mycobot_rl_grasp.env.curriculum import CurriculumEnv
+    from mycobot_rl_grasp.env.controlled import ControlledEnv
+    from mycobot_rl_grasp.control.torque import HOLD, MODEL as torque_model
     from stable_baselines3 import PPO
 
     parser = argparse.ArgumentParser(description="加载 PPO 权重，在 MuJoCo 中展示一次指令回合")
     parser.add_argument("--command", default=DEFAULT_COMMAND, help="中文抓取、蓝区放置或叠放指令")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="PPO 权重 ZIP 文件")
+    parser.add_argument("--servo", choices=("pd", "pd_g", "torque"),
+                        default="torque" if torque_model.is_file() else "pd",
+                        help="六轴底层控制。默认优先加载抓放力矩 PPO，pd 为原位置伺服，pd_g 加重力前馈")
     parser.add_argument("--config", type=Path, help="仿真配置，默认优先用权重同目录的 config.yaml")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="场景种子")
     parser.add_argument("--speed", type=float, default=1., help="窗口播放倍率，例如 0.5")
@@ -104,6 +109,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.model.is_file():
         parser.error(f"找不到权重 {args.model}")
+    if args.servo == "torque" and not torque_model.is_file():
+        parser.error("缺少抓放力矩权重，请先从工作空间运行 ./grasp_torque.sh --stage train")
     if args.seed < 0:
         parser.error("--seed 必须是非负整数")
     if not math.isfinite(args.speed) or args.speed <= 0:
@@ -122,7 +129,10 @@ def main(argv=None):
     adjacent_config = args.model.with_name("config.yaml")
     config = args.config or (adjacent_config if adjacent_config.is_file() else None)
     model = PPO.load(args.model, device="cpu")
-    env = CurriculumEnv(load_config(config))
+    env = ControlledEnv(load_config(config), servo=args.servo)
+    print(f"[底层] {args.servo}" + (f"  {torque_model}" if args.servo == "torque" else ""), flush=True)
+    if env.servo.hold is not None:
+        print(f"[持物调节] {HOLD}", flush=True)
     try:
         if (model.observation_space.shape != env.observation_space.shape
                 or model.action_space.shape != env.action_space.shape):

@@ -59,7 +59,7 @@ python train_ppo_place.py --transfer-grasp --init "$run/ppo_grasp/checkpoint.zip
 
 - 空载示教 160/32/32 条，分别用于训练、验证、测试。BC 验证 Smooth L1 为 0.001881，测试为 0.001552。另抽的 24 个空载目标闭环通过 19 个。[BC 损失图](../artifacts/bc/loss.png)
 - 冻结 actor 采样了 24/4/4 个训练、验证和测试回合。价值网络的最佳验证 MSE 为 3.020457，测试为 2.209593。[Critic 损失图](../artifacts/critic/loss.png)
-- 早期抓取实验从探索第 30 轮的权重开始精调，独立随机测试通过 10/10。后来从新 Critic 直接用精调学习率训练了 300 轮，独立测试 0/20，失败回报的波动误触发早停。正式抓取权重从统一放置模型内冻结的原抓取 actor 恢复，再抽 20 个随机场景通过 19 个。[300 轮奖励图](../artifacts/ppo_grasp/training_rewards.png) · [300 轮测试](../artifacts/ppo_grasp/test_results.json) · [恢复权重的测试](../artifacts/ppo_grasp/recovered_grasp_test.json)
+- 早期抓取实验从探索第 30 轮的权重开始精调，独立随机测试通过 10/10。后来从新 Critic 直接用精调学习率训练了 300 轮，独立测试 0/20，失败回报的波动误触发早停。正式抓取权重从统一放置模型内冻结的原抓取 actor 恢复，再抽 20 个随机场景通过 19 个。[300 轮奖励图](../artifacts/ppo_grasp/training_rewards.png) · 本地测试记录位于 `artifacts/ppo_grasp/test_results.json` 和 `artifacts/ppo_grasp/recovered_grasp_test.json`。
 - 旧放置权重在其独立测试中通过 14/20（蓝区 8/8、叠放 6/12），叠放在稳定承托前就超时或掉落。
 - 本轮放置从抓取 PPO 权重开始，300 个新训练场景，每 20 轮验证 20 个新场景，跑满预算。诊断发现旧实现的叠放全部卡在 `place_timeout`：物块已到支撑块上方（间隙约 4 mm、余量约 -1.5 mm）但夹爪一直不张开，因为支撑余量按 `margin >= 0` 判"已对准"，把叠放时的夹爪权限压到 8%。把放置容差统一为 `PLACEMENT_MARGIN` 后，第 60 轮验证即 95%，第 100 轮和第 260 轮 100%。[训练奖励图](../artifacts/ppo_place/training_rewards.png) · [验证曲线](../artifacts/ppo_place/validation.png)
-- 最佳权重取第 260 轮，独立测试 20 个新场景通过 17 个（叠放 11/12、蓝区 6/8，平均回报 8.31），三个失败均为夹取阶段碰撞，不是放置逻辑。[当前权重](../artifacts/ppo_place/checkpoint.zip)
+- 最佳权重取第 260 轮，独立测试 20 个新场景通过 17 个（叠放 11/12、蓝区 6/8，平均回报 8.31），三个失败均为夹取阶段碰撞，不是放置逻辑。本地权重路径为 `artifacts/ppo_place/checkpoint.zip`。

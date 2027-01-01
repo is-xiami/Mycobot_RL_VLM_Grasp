@@ -131,6 +131,11 @@ class ReachPoseEnv:
         self.command = np.clip(self.command, self.ik.lower, self.ik.upper)
         grip_target = self.grip_center + self.grip_span * action[6]
         self.grip_command += float(np.clip(grip_target - old_grip, -GRIP_RATE, GRIP_RATE))
+        self._execute_segment(old_q, old_grip)
+        mujoco.mj_forward(self.mj.model, self.mj.data)
+        self.steps += 1
+
+    def _execute_segment(self, old_q, old_grip):
         for step in range(1, self.physics_steps + 1):
             ratio = step / self.physics_steps
             self.mj.set_arm_target(old_q + ratio * (self.command - old_q))
@@ -139,8 +144,6 @@ class ReachPoseEnv:
             if self._has_collision():
                 self.collision = True
                 break
-        mujoco.mj_forward(self.mj.model, self.mj.data)
-        self.steps += 1
 
     def step(self, action):
         self._apply_action(action)
