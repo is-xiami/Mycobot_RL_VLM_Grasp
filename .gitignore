@@ -16,6 +16,9 @@ htmlcov/
 *.local.yaml
 *.local.yml
 
+# 本地项目文档
+/docs/
+
 # 训练、评测和录像。自定义 --out 路径也不提交权重和轨迹。
 work/
 tb/
@@ -46,8 +49,6 @@ MUJOCO_LOG.TXT
 !/artifacts/ppo_grasp/validation.png
 !/artifacts/ppo_place/training_rewards.png
 !/artifacts/ppo_place/validation.png
-!/artifacts/experiments/motion_pd_ppo/01_joint_30deg.png
-!/artifacts/experiments/motion_pd_ppo/02_motion_comparison.png
 !/artifacts/experiments/torque_motion/training.png
 !/artifacts/experiments/torque_motion/11_motion_tcp_error.png
 !/artifacts/experiments/grasp_torque/12_grasp_task_success.png

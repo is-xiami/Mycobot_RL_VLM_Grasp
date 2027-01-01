@@ -28,28 +28,27 @@ MuJoCo 窗口播放 / 过程图落盘
 ```
 
 上层抓放训练逐级继承权重，网络结构为 `56 → 256 → 256` 的两条残差分支（Actor / Critic），
-每个训练脚本顶部都有可直接修改的参数。奖励、终止条件与课程边界的细节见
-[训练流程、奖励和终止条件](docs/training_curriculum.md)。
+每个训练脚本顶部都有可直接修改的参数。奖励和终止条件见[课程环境](src/mycobot_rl_grasp/mycobot_rl_grasp/env/curriculum.py)。
 
 ## 完整抓放与底层力矩控制
 
-在工作空间根目录执行 `./grasp_torque.sh demo` 运行双层 PPO。`./evaluate_tasks.sh` 复测持物运动和五类完整任务，`./evaluate_tasks.sh --stage plot` 从已有数据重绘图 10 和图 11。
+已有权重时，在工作空间根目录执行 **`./grasp_torque.sh demo`** 即可观看双层 PPO 抓放演示。只想从本地评测数据重绘图 10 和图 11，可运行 `./evaluate_tasks.sh --stage plot`。
 
-[持物末端误差](src/mycobot_rl_grasp/images/10_motion_tcp_error.png) · [从出发到回位的任务成功率](src/mycobot_rl_grasp/images/11_grasp_task_success.png) · [样本与判定规则](docs/loaded_tasks.md)
+[持物末端误差](src/mycobot_rl_grasp/images/10_motion_tcp_error.png) · [从出发到回位的任务成功率](src/mycobot_rl_grasp/images/11_grasp_task_success.png)
 
-图 11 只展示最终双层 PPO。五类任务均从空爪出发去抓开始统计，放置和叠放还要求空爪回位。图 10 从已夹稳的状态对比三种底层控制器。`./grasp_torque.sh` 保留原四组对照，结果单独写入实验目录。[训练、状态与评测细节](docs/grasp_torque.md)
+图 10 从相同的夹持状态出发，对比三种底层控制器的末端定位误差。图 11 只展示最终双层 PPO。五类任务均从空爪出发去抓开始统计，放置和叠放还要求空爪回位。
 
-持物精度训练用 `./evaluate_tasks.sh --stage hold`。运行时自动读取 `hold_ppo.npy`，缺少该权重时只运行原六轴力矩策略。实验代码统一放在 [experiments](src/mycobot_rl_grasp/experiments/)，早期 PPO 加 PD 的对照位于 `experiments/legacy/`。
+### 运行脚本
 
-主程序在有抓放微调权重时默认使用六轴力矩 PPO，缺少该权重时沿用原 PD。运行日志会显示实际选项。可在主程序中用 `--servo pd`、`--servo pd_g` 或 `--servo torque` 指定。原来的抓取和放置训练脚本仍用原位置伺服，底层力矩微调单独执行。
+| 脚本 | 不带参数时执行的操作 | 常用选项 |
+| --- | --- | --- |
+| `./grasp_torque.sh` | 用已有权重复测[四组抓放策略](artifacts/experiments/grasp_torque/12_grasp_task_success.png) | `demo` 打开仿真演示，`--stage train` 重新训练抓放力矩策略 |
+| `./evaluate_tasks.sh` | 复测五类完整任务、持物定位和独立场景，更新图 10、11 | `--stage plot` 只重绘，`--stage hold` 训练持物调节分支 |
+| `./torque_motion.sh` | **重新采集空载示教、训练并评测，会覆盖同名权重** | `--stage test` 只用已有权重复测[空载末端误差](artifacts/experiments/torque_motion/11_motion_tcp_error.png) |
 
-## 空载运动控制对照
+训练选项会更新对应权重，评测和绘图会更新同名结果。可查看[空载力矩训练曲线](artifacts/experiments/torque_motion/training.png)和[实验代码](src/mycobot_rl_grasp/experiments/)。
 
-在本工作空间根目录运行 `./torque_motion.sh --stage test`，用独立训练的六轴力矩策略复测原 PD、PD 加重力补偿与 PPO。
-[训练和评测说明](docs/torque_motion.md) · [空载末端误差](artifacts/experiments/torque_motion/11_motion_tcp_error.png)
-
-早期实验 `./compare_motion.sh` 使用已有抓取权重，比较原 PD、PD 加重力补偿和 PPO 加原 PD。
-[实验说明与数据解读](docs/motion_control.md)包含第二关节 30° 定角实验、预抓取到位实验及速度上限对照。
+主程序在有抓放微调权重时默认使用六轴力矩 PPO，缺少该权重时沿用原 PD。可用 `--servo pd`、`--servo pd_g` 或 `--servo torque` 指定。力矩模式会自动读取 `hold_ppo.npy`，缺少该权重时只运行原六轴力矩策略。原来的抓取和放置训练脚本仍用原位置伺服。
 
 ## 快速开始
 
@@ -188,7 +187,6 @@ BC 与 Critic 的损失曲线见 [BC 损失](artifacts/bc/loss.png)、[Critic �
 ```
 rl_grasp_ws/
 ├── requirements.txt
-├── docs/                            # 训练、力矩控制和评测说明
 ├── artifacts/                       # 只提交主训练曲线和文档引用的实验图
 └── src/
     ├── mycobot_rl_grasp/            # 本项目主体
