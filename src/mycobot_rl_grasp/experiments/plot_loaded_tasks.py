@@ -79,14 +79,14 @@ def tasks(rows):
         ax.text(102, y, f"{k} / {len(group)}", va="center", color=INK, fontsize=13, weight="bold")
     finish(
         fig,
-        "12_grasp_task_success.png",
+        "11_grasp_task_success.png",
         "持物回位要求夹稳目标。蓝区放置和叠放还需放稳、松爪、撤离并空爪回位。方块统计合并红、绿、蓝三色。",
     )
 
 
 def endpoint(rows, paired):
     fig = canvas(
-        "持物到位后的 TCP 位置误差  ·  MuJoCo 仿真",
+        "持物到位后的 TCP 位置误差",
         "取最后 0.5 秒的平均距离。纵轴为毫米（对数刻度），圆点为单次结果，横线和标注为各组均值。",
     )
     ax = fig.add_axes([0.077, 0.19, 0.88, 0.535])
@@ -143,7 +143,7 @@ def endpoint(rows, paired):
     )
     finish(
         fig,
-        "11_motion_tcp_error.png",
+        "10_motion_tcp_error.png",
         f"仅统计三种控制方式都完成持物运动的 {len(paired)} 组配对样本。碰撞或掉落不参与误差统计。数值越小，定位越准。",
     )
 

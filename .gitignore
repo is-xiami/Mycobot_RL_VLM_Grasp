@@ -52,7 +52,7 @@ MUJOCO_LOG.TXT
 !/artifacts/experiments/torque_motion/11_motion_tcp_error.png
 !/artifacts/experiments/grasp_torque/12_grasp_task_success.png
 
-# 保留抓放过程图及图 11、12，忽略已停用的图 10。
+# 保留抓放过程图、图 10 和图 11，忽略已停用的运动成功率图。
 /src/mycobot_rl_grasp/images/10_motion_success_rate.png
 
 # ROS 2 / colcon 构建产物
