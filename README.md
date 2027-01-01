@@ -33,11 +33,24 @@ MuJoCo 窗口播放 / 过程图落盘
 
 ## 完整抓放与底层力矩控制
 
-在工作空间根目录执行 `./grasp_torque.sh demo` 运行双层 PPO。`./evaluate_tasks.sh` 复测持物运动和五类完整任务，`./evaluate_tasks.sh --stage plot` 从已有数据重绘图 11 和图 12。
+### 图 11 · 持物到位后的末端位置误差
 
-[持物末端误差](src/mycobot_rl_grasp/images/11_motion_tcp_error.png) · [从出发到回位的任务成功率](src/mycobot_rl_grasp/images/12_grasp_task_success.png) · [样本与判定规则](docs/loaded_tasks.md)
+在 MuJoCo 中，三种控制器从相同的夹持状态出发，沿同一条轨迹搬运苹果或方块。
+在三组都完成搬运的 85 个配对样本中，力矩 PPO 在到位后最后 0.5 秒的平均末端误差为 **0.00481 mm**，PD 加重力补偿为 **0.03594 mm**。图中纵轴采用对数刻度。
 
-图 12 只展示最终双层 PPO。五类任务均从空爪出发去抓开始统计，放置和叠放还要求空爪回位。图 11 从已夹稳的状态对比三种底层控制器。`./grasp_torque.sh` 保留原四组对照，结果单独写入实验目录。[训练、状态与评测细节](docs/grasp_torque.md)
+![图 11　原 PD、PD 加重力补偿和力矩 PPO 夹持苹果及红、绿、蓝方块时的 TCP 位置误差](src/mycobot_rl_grasp/images/11_motion_tcp_error.png)
+
+### 图 12 · 从空爪出发到回位的完整任务成功率
+
+最终双层 PPO 在五类任务中共完成 **102/120 次（85.0%）**。每类任务从初始位空爪出发 24 次，接近或夹取失败也计入分母。抓取任务要求持物回位，蓝区放置和叠放还需放稳物体、松爪、撤离并空爪回位。
+
+![图 12　最终双层 PPO 抓取苹果和方块并持物回位、放置到蓝区及叠放方块的完整任务成功率](src/mycobot_rl_grasp/images/12_grasp_task_success.png)
+
+### 运行与复现
+
+在工作空间根目录执行 `./grasp_torque.sh demo` 运行双层 PPO。`./evaluate_tasks.sh` 复测持物运动和五类完整任务，`./evaluate_tasks.sh --stage plot` 从已有数据重绘图 11 和图 12。详见[样本与判定规则](docs/loaded_tasks.md)。
+
+`./grasp_torque.sh` 保留原四组对照，结果单独写入实验目录。详见[训练、状态与评测细节](docs/grasp_torque.md)。
 
 持物精度训练用 `./evaluate_tasks.sh --stage hold`。运行时自动读取 `hold_ppo.npy`，缺少该权重时只运行原六轴力矩策略。实验代码统一放在 [experiments](src/mycobot_rl_grasp/experiments/)，早期 PPO 加 PD 的对照位于 `experiments/legacy/`。
 
